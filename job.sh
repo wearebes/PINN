@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
+<<<<<<< HEAD
 #SBATCH -J pinn_train
+=======
+#SBATCH -J pinn_train_2
+>>>>>>> a7b97edc67c372973e2a925f3b69cc9682c0b70b
 #SBATCH -p gpu
 #SBATCH -N 1
 #SBATCH --ntasks-per-node=1
@@ -29,10 +33,10 @@ echo "CUDA: $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null || e
 # 离线 SwanLab 训练
 python -m model.train \
   --dataset-output dataset/train_0.5_setting1.h5 \
-  --batch-size 81920 \
+  --batch-size 204800 \
   --use-swanlab \
   --swanlab-project PINN \
-  --swanlab-experiment-name version1_Curvature_weighted0.001 \
+  --swanlab-experiment-name version1_Curvature_weighted0.0001 \
   --swanlab-tags Curvature,stage2 \
   --swanlab-mode offline
 
