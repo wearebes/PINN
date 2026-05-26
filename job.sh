@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=geometry
 #SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:2
 #SBATCH --time=24:00:00
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=24G
+#SBATCH --cpus-per-task=14
+#SBATCH --mem=48G
 #SBATCH --output=slurm-%j.out
 #SBATCH --error=slurm-%j.err
 
@@ -86,28 +86,44 @@ log_startup "[startup] conda_env=$CONDA_ENV"
 python - <<'PY' >>"$STARTUP_LOG" 2>>"$ERROR_LOG" || fatal "CUDA preflight 失败"
 import torch
 assert torch.cuda.is_available(), "torch.cuda.is_available() == False"
-p = torch.cuda.get_device_properties(0)
-print(f"[preflight] torch={torch.__version__} cuda={torch.version.cuda} "
-      f"dev={p.name} mem={p.total_memory/1e9:.1f}GB cc={p.major}.{p.minor}")
+n = torch.cuda.device_count()
+assert n >= 2, f"need 2 gpus, got {n}"
+for i in range(n):
+    p = torch.cuda.get_device_properties(i)
+    print(f"[preflight] torch={torch.__version__} cuda={torch.version.cuda} "
+          f"dev[{i}]={p.name} mem={p.total_memory/1e9:.1f}GB cc={p.major}.{p.minor}")
 PY
 
-# ---------- 4. 公共环境 ----------
+# ---------- 4. GPU mapping ----------
+IFS=',' read -r -a CUDA_VISIBLE_DEVICES_LIST <<< "${CUDA_VISIBLE_DEVICES:-0,1}"
+GPU0="${CUDA_VISIBLE_DEVICES_LIST[0]}"
+GPU1="${CUDA_VISIBLE_DEVICES_LIST[1]:-}"
+[[ -n "$GPU1" ]] || fatal "need 2 gpus; CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
+log_startup "[startup] cuda_visible_devices=${CUDA_VISIBLE_DEVICES:-unset} gpu0=$GPU0 gpu1=$GPU1"
+
+# ---------- 5. 公共环境 ----------
 export SWANLAB_MODE=offline
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export OMP_NUM_THREADS=2
 export MKL_NUM_THREADS=2
 export CUDA_DEVICE_MAX_CONNECTIONS=1
 
-# ---------- 5. Parallel training (single GPU) ----------
-RES=(266 276 512 )
+# ---------- 6. Parallel training (two GPUs) ----------
+RES_GPU0=(64 128 256)
+RES_GPU1=(266 276 512)
+ALL_RES=("${RES_GPU0[@]}" "${RES_GPU1[@]}")
 FAILED=0
 PIDS=()
 
-for r in "${RES[@]}"; do
-  r_h="${r}_h"
-  SWAN_DIR="$SWAN_ROOT/$r"
-  swan_args=()
-  swan_enabled_for_r=0
+launch_train() {
+  local r="$1"
+  local gpu="$2"
+  local r_h="${r}_h"
+  local r_hgradient="${r}_hgradient"
+  local SWAN_DIR="$SWAN_ROOT/$r"
+  local -a swan_args=()
+  local swan_enabled_for_r=0
+
   if [[ $ENABLE_SWANLAB -eq 1 ]]; then
     if mkdir -p "$SWAN_DIR" 2>>"$ERROR_LOG" && touch "$SWAN_DIR/.write_test" 2>>"$ERROR_LOG"; then
       rm -f "$SWAN_DIR/.write_test"
@@ -125,18 +141,19 @@ for r in "${RES[@]}"; do
     fi
   fi
 
-  log_train "[launch] res=${r} swanlog_enabled=${swan_enabled_for_r} swanlog=$SWAN_DIR out=$OUT_ROOT start=$(date -Is)"
+  log_train "[launch] res=${r} gpu=${gpu} swanlog_enabled=${swan_enabled_for_r} swanlog=$SWAN_DIR out=$OUT_ROOT start=$(date -Is)"
   (
-    export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+    export CUDA_VISIBLE_DEVICES="$gpu"
     export TORCHINDUCTOR_CACHE_DIR="$TMPDIR/${r}/.torchinductor"
     export TRITON_CACHE_DIR="$TMPDIR/${r}/.triton"
     export XDG_CACHE_HOME="$TMPDIR/${r}/.cache"
     mkdir -p "$TORCHINDUCTOR_CACHE_DIR" "$TRITON_CACHE_DIR" "$XDG_CACHE_HOME"
 
     if python -m model.train \
-        --dataset-output       "dataset/${r_h}.h5" \
-        --output-model         "$OUT_ROOT/baseline_${r_h}.pt" \
-        --normalization-csv    "$OUT_ROOT/baseline_${r_h}.csv" \
+        --dataset-output       "dataset/${r_hgradient}.h5" \
+        --output-model         "$OUT_ROOT/baseline_${r_hgradient}.pt" \
+        --normalization-csv    "$OUT_ROOT/baseline_${r_hgradient}.csv" \
+        --l2-reg 0 \
         "${swan_args[@]}" \
       >> "$TRAIN_LOG" 2>> "$ERROR_LOG"; then
       log_train "[done]   res=${r} OK end=$(date -Is)"
@@ -148,6 +165,14 @@ for r in "${RES[@]}"; do
     fi
   ) &
   PIDS+=($!)
+}
+
+for r in "${RES_GPU0[@]}"; do
+  launch_train "$r" "$GPU0"
+done
+
+for r in "${RES_GPU1[@]}"; do
+  launch_train "$r" "$GPU1"
 done
 
 for pid in "${PIDS[@]}"; do
@@ -156,12 +181,17 @@ for pid in "${PIDS[@]}"; do
   fi
 done
 
-# ---------- 6. 汇总收尾 ----------
+# ---------- 7. 汇总收尾 ----------
+TOTAL=${#ALL_RES[@]}
 if [[ $ENABLE_SWANLAB -eq 1 ]] && find "$SWAN_ROOT" -mindepth 1 -maxdepth 1 -type d | grep -q .; then
-  echo "[summary] swanlab sync: swanlab sync $SWAN_ROOT/64 $SWAN_ROOT/128 $SWAN_ROOT/256"
+  SWAN_SYNC_ARGS=()
+  for r in "${ALL_RES[@]}"; do
+    SWAN_SYNC_ARGS+=("$SWAN_ROOT/$r")
+  done
+  echo "[summary] swanlab sync: swanlab sync ${SWAN_SYNC_ARGS[*]}"
 else
   echo "[summary] swanlab offline logs not available"
 fi
 
-echo "[summary] failures=$FAILED / 3   swanlog: $SWAN_ROOT   models: $OUT_ROOT"
+echo "[summary] failures=$FAILED / $TOTAL   swanlog: $SWAN_ROOT   models: $OUT_ROOT"
 exit $FAILED
