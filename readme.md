@@ -142,7 +142,6 @@ tmux attach -t 1024
 python -m train_generate.rebuild_local --source dataset/32/32_cellcenter_hcross_normal.h5 --output dataset/32/32_cellcenter_hlocal_normal.h5
 python -m model.train --dataset-output dataset/32/32_cellcenter_hlocal_normal.h5 --output-model out/32/cell_32_hlocal_normal.pt --normalization-csv out/32/cell_32_hlocal_normal_phi9.csv
 # N64: replace both occurrences of 32 in each path with 64.
-python tem/local_normal_comparison/compare.py
+python -m evaluate.paper_ablation --threads 4
+python -m evaluate.paper_figures feature-ablation
 ```
-
-T
