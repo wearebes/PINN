@@ -92,9 +92,11 @@ def train_loop(dataloader, model, criterion, optimizer, device, scaler):
     model.train()
     total_loss = torch.zeros((), device=device, dtype=torch.float32)
     amp_enabled = scaler.is_enabled()
+    non_blocking = device.type == "cuda"
 
     for features, targets in dataloader:
-        features, targets = features.to(device), targets.to(device)
+        features = features.to(device, non_blocking=non_blocking)
+        targets = targets.to(device, non_blocking=non_blocking)
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp_enabled):
             predictions = model(features)
@@ -117,10 +119,12 @@ def train_loop(dataloader, model, criterion, optimizer, device, scaler):
 def val_loop(dataloader, model, criterion, device, amp_enabled):
     model.eval()
     total_loss = torch.zeros((), device=device, dtype=torch.float32)
+    non_blocking = device.type == "cuda"
 
     with torch.no_grad():
         for features, targets in dataloader:
-            features, targets = features.to(device), targets.to(device)
+            features = features.to(device, non_blocking=non_blocking)
+            targets = targets.to(device, non_blocking=non_blocking)
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp_enabled):
                 predictions = model(features)
                 loss = criterion(predictions, targets)
@@ -257,6 +261,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--batch-size",  type=int,   default=None)
     p.add_argument("--seed",        type=int,   default=mlp.seed)
     # infrastructure
+    p.add_argument("--num-workers",       type=int, default=mlp.num_workers,
+                   help="Number of DataLoader worker processes for data loading/transfer.")
     p.add_argument("--phase-log-path",    default="")
     p.add_argument("--disable-amp",       action="store_true")
     p.add_argument("--disable-compile",   action="store_true")
@@ -337,8 +343,19 @@ def main() -> None:
         torch.as_tensor(val_split["hkappa_target"], dtype=torch.float32),
     )
     batch_size = train_config.batch_size
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
-    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
+    num_workers = train_config.num_workers
+    if num_workers < 0:
+        raise ValueError(f"--num-workers must be >= 0, got {num_workers}.")
+    pin_memory = device.type == "cuda"
+    loader_kwargs: dict[str, Any] = {
+        "batch_size": batch_size,
+        "num_workers": num_workers,
+        "pin_memory": pin_memory,
+    }
+    if num_workers > 0:
+        loader_kwargs["persistent_workers"] = True
+    train_loader = DataLoader(train_dataset, shuffle=True, **loader_kwargs)
+    val_loader = DataLoader(val_dataset, shuffle=False, **loader_kwargs)
 
     if train_config.loss_fn == "mse":
         criterion = nn.MSELoss()
@@ -358,7 +375,7 @@ def main() -> None:
 
     print(f"Dataset:    {dataset_path.resolve()}")
     print(f"Model:      {model_type}  params={parameter_count}")
-    print(f"Device:     {device}  AMP={amp_enabled}  compile={compile_enabled}({compile_mode})")
+    print(f"Device:     {device}  AMP={amp_enabled}  compile={compile_enabled}({compile_mode})  workers={num_workers}  pin_memory={pin_memory}")
     print(f"Optimizer:  {train_config.optimizer_type}  lr={train_config.lr}  wd={train_config.l2_reg}")
     print(f"Loss fn:    {train_config.loss_fn}")
     print(f"Norm CSV:   {saved_norm_path.resolve()}")
@@ -370,6 +387,8 @@ def main() -> None:
                      val_size=int(transformed_bundle["sizes"]["val"]),
                      test_size=int(transformed_bundle["sizes"].get("test", 0)),
                      batch_size=int(train_config.batch_size),
+                     num_workers=int(num_workers),
+                     pin_memory=bool(pin_memory),
                      amp_enabled=bool(amp_enabled), compile_enabled=bool(compile_enabled))
     # SwanLab  (optional)
     swanlab_run = None

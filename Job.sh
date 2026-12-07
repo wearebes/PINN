@@ -15,6 +15,7 @@ data_args=(
 train_args=(
     --model-type mlp
     --seed 42
+    --num-workers 12
 )
 
 echo "Activating Conda environment $conda_env"

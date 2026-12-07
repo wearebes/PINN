@@ -27,6 +27,7 @@ class _BaseTrainConfig:
     patience: int = 30
     batch_size: int = 512
     seed: int = 42
+    num_workers: int = 0
     compile_mode: str = "reduce-overhead"
     profile_cuda_timing: bool = False
     input_dim: int = 9
