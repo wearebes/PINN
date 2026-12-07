@@ -445,7 +445,17 @@ def main() -> None:
         checkpoint_model.load_state_dict(best_state)
 
     history["best_epoch"] = best_epoch
-    emit_phase_event(phase_log_path, "training_end", best_epoch=int(history["best_epoch"]))
+    val_history = history["val_hk"]
+    final_val = val_history[-1] if val_history else float("nan")
+    emit_phase_event(
+        phase_log_path,
+        "training_end",
+        best_epoch=best_epoch,
+        epochs_run=len(val_history),
+        loss_fn=train_config.loss_fn,
+        best_val_loss=best_val if np.isfinite(best_val) else None,
+        final_val_loss=final_val if np.isfinite(final_val) else None,
+    )
 
     if swanlab_run is not None:
         swanlab_run.log({

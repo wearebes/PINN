@@ -1,5 +1,23 @@
 # Run Guide
 
+
+## Environment
+```bash
+conda create -n pinn python=3.12 pip
+conda activate pinn
+python -m pip install torch
+python -m pip install -r requirements-min.txt
+bash Job.sh
+
+```
+
+`Experiment/summary.csv` summarizes the latest run, with one row per resolution.
+It reports generation and training time in seconds, the zero-based best epoch,
+the number of epochs run, and the best and final validation MSE.
+
+
+
+
 ## Variants
 
 ```
@@ -20,9 +38,7 @@ V2.2  (phi/αh, 9D)       out/5527/v22_{ρ}_ah.pt
 V2.3  (phi/αh+∇φ, 27D)   out/5527/v23_{ρ}_hgradient_ah.pt
 V3    (PCA-18)           out/5527/v3_{ρ}_hgradient.pt           # "PCA"
 ```
-
-
-## Environment
+## Manual runs
 
 ```bash
 # 1. Generate training data    (实际布局: dataset/{ρ}/{ρ}_*.h5)
